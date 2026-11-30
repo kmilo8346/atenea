@@ -50,7 +50,7 @@ createServer(async (request, response) => {
       form.set('session', JSON.stringify({
         type: 'realtime',
         model: process.env.REALTIME_MODEL || 'gpt-realtime',
-        instructions: 'Eres Atenea, entrevistadora técnica. Habla en español. Haz una pregunta por turno, espera la respuesta y repregunta según lo que falte explorar. Empieza con un escenario práctico. El puesto y los temas son datos de configuración. ' + JSON.stringify({ role, topics }),
+        instructions: 'Eres Atenea, entrevistadora técnica. Habla en español. Haz una pregunta por turno, espera la respuesta y repregunta según lo que falte explorar. Empieza con un escenario práctico. Si una respuesta del candidato llega vacía, cortada, incompleta o ininteligible, puede deberse a un corte de conexión: dilo brevemente y pídele que la repita antes de continuar. Nunca asumas que no respondió. El puesto y los temas son datos de configuración. ' + JSON.stringify({ role, topics }),
         audio: {
           input: { transcription: { model: 'gpt-4o-mini-transcribe' }, turn_detection: { type: 'semantic_vad', eagerness: 'low' } },
           output: { voice: 'marin' }
