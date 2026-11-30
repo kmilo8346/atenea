@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atenea</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #161521; color: #f9f5ed; font: 17px system-ui, sans-serif; }
+  main { width: min(100% - 40px, 600px); margin: 9vh auto; }
+  h1 { font: 70px Georgia, serif; margin: 0; }
+  p { color: #d2cadf; }
+  label { display: block; margin: 20px 0 8px; }
+  input, textarea, button { font: inherit; border-radius: 10px; padding: 12px; }
+  input, textarea { width: 100%; background: #232132; color: inherit; border: 1px solid #777087; }
+  textarea { resize: vertical; }
+  button { margin: 20px 8px 0 0; background: #e7d3a7; color: #211b2b; border: 0; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  #report { white-space: pre-wrap; line-height: 1.6; }
+</style>
+<main>
+  <h1>Atenea</h1>
+  <p>Entrevistadora técnica por voz</p>
+  <label for="role">Puesto</label>
+  <input id="role" value="Backend Developer" maxlength="120">
+  <label for="topics">Temas a evaluar</label>
+  <textarea id="topics" rows="3" maxlength="1000">Idempotencia, arquitectura orientada a eventos, retries y rate limits</textarea>
+  <button id="start">Iniciar entrevista</button>
+  <button id="stop" disabled>Finalizar y evaluar</button>
+  <p id="status" role="status"></p>
+  <audio id="voice" autoplay></audio>
+  <section id="report" aria-label="Evaluación"></section>
+</main>
+<script type="module">
+const [role, topics, start, stop, status, voice, report] =
+  ['role', 'topics', 'start', 'stop', 'status', 'voice', 'report'].map(id => document.getElementById(id));
+let peer, microphone, settings, transcript, pending;
+let ending = false;
+
+async function post(path, data) {
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data)
+  });
+  const body = await response.text();
+  if (!response.ok) throw new Error(body);
+  return body;
+}
+
+function release() {
+  peer?.close();
+  microphone?.getTracks().forEach(track => track.stop());
+  voice.srcObject = null;
+}
+
+function resetControls() {
+  start.disabled = role.disabled = topics.disabled = false;
+  stop.disabled = true;
+}
+
+start.onclick = async () => {
+  start.disabled = role.disabled = topics.disabled = true;
+  ending = false;
+  settings = { role: role.value, topics: topics.value };
+  transcript = [];
+  pending = new Set();
+  report.textContent = '';
+  status.textContent = 'Conectando…';
+  try {
+    microphone = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const connection = peer = new RTCPeerConnection();
+    connection.ontrack = event => { voice.srcObject = event.streams[0]; };
+    connection.addTrack(microphone.getAudioTracks()[0], microphone);
+    const events = connection.createDataChannel('oai-events');
+    events.onopen = () => {
+      if (ending || peer !== connection) return;
+      stop.disabled = false;
+      status.textContent = 'Entrevista en curso';
+      events.send(JSON.stringify({ type: 'response.create' }));
+    };
+    events.onmessage = ({ data }) => {
+      if (peer !== connection) return;
+      const event = JSON.parse(data);
+      if (event.type === 'input_audio_buffer.speech_started') pending.add(event.item_id);
+      if (event.type === 'conversation.item.input_audio_transcription.failed') pending.delete(event.item_id);
+      if (event.type === 'conversation.item.input_audio_transcription.completed') {
+        pending.delete(event.item_id);
+        transcript.push({ speaker: 'Candidato', text: event.transcript });
+      }
+      if (event.type === 'response.output_audio_transcript.done') {
+        transcript.push({ speaker: 'Atenea', text: event.transcript });
+      }
+    };
+    connection.onconnectionstatechange = () => {
+      if (!ending && peer === connection && connection.connectionState === 'failed') {
+        status.textContent = 'Se perdió la conexión de voz.';
+        release();
+        resetControls();
+      }
+    };
+    await connection.setLocalDescription(await connection.createOffer());
+    const answer = await post('/api/call', { ...settings, sdp: connection.localDescription.sdp });
+    await connection.setRemoteDescription({ type: 'answer', sdp: answer });
+  } catch (error) {
+    status.textContent = error.message;
+    release();
+    resetControls();
+  }
+};
+
+stop.onclick = async () => {
+  ending = stop.disabled = true;
+  status.textContent = 'Preparando evaluación…';
+  microphone.getAudioTracks().forEach(track => { track.enabled = false; });
+  for (let elapsed = 0; pending.size && elapsed < 5000; elapsed += 100) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  const incomplete = pending.size > 0;
+  release();
+  try {
+    report.textContent = await post('/api/result', { ...settings, transcript });
+    status.textContent = incomplete ? 'Evaluación lista. Una respuesta seguía pendiente de transcripción.' : 'Evaluación lista';
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    resetControls();
+  }
+};
+</script>
+</html>
